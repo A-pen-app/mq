@@ -73,6 +73,12 @@ const (
 	SvcKeyIntentSurveyServed    SvcActionType = "intent_survey_served"
 	SvcKeyIntentSurveyCompleted SvcActionType = "intent_survey_completed"
 	SvcKeyIntentSurveyRewarded  SvcActionType = "intent_survey_rewarded"
+	// Sponsored missions. Shop tells the user's app of each grant, ParamID the
+	// mission id and Reward the coins. The apps tell shop of every deleted
+	// post or short video, ParamID its id.
+	SvcKeySponsoredMissionRewarded SvcActionType = "sponsored_mission_rewarded"
+	SvcKeyPostDeleted              SvcActionType = "post_deleted"
+	SvcKeyShortVideoDeleted        SvcActionType = "short_video_deleted"
 )
 
 // IntentSurveyRewardStatus is the Status of an intent_survey_rewarded event:
