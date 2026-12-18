@@ -26,6 +26,9 @@ type SvcActionEvent struct {
 	// or resent after no answer), so shop judges the mission window by this
 	// time rather than by when the report arrives; nil means use the arrival.
 	CompletedAt *time.Time `json:"completed_at,omitempty"`
+	// On special_mission_rewarded: what the user did, worded for the
+	// notification ("觀看貼文 3 秒"). The apps show it as is.
+	ActionName string `json:"action_name,omitempty"`
 }
 
 type ActionType string
@@ -73,12 +76,14 @@ const (
 	SvcKeyIntentSurveyServed    SvcActionType = "intent_survey_served"
 	SvcKeyIntentSurveyCompleted SvcActionType = "intent_survey_completed"
 	SvcKeyIntentSurveyRewarded  SvcActionType = "intent_survey_rewarded"
-	// Sponsored missions. Shop tells the user's app of each grant, ParamID the
-	// mission id and Reward the coins. The apps tell shop of every deleted
-	// post or short video, ParamID its id.
-	SvcKeySponsoredMissionRewarded SvcActionType = "sponsored_mission_rewarded"
-	SvcKeyPostDeleted              SvcActionType = "post_deleted"
-	SvcKeyShortVideoDeleted        SvcActionType = "short_video_deleted"
+	// Shop tells the user's app of a special mission's coin grant, ParamID the
+	// mission id, Reward the coins and ActionName what the user did. An intent
+	// survey keeps its own intent_survey_rewarded.
+	SvcKeySpecialMissionRewarded SvcActionType = "special_mission_rewarded"
+	// The apps tell shop of every deleted post or short video, ParamID its id;
+	// shop ends the sponsored missions on it.
+	SvcKeyPostDeleted       SvcActionType = "post_deleted"
+	SvcKeyShortVideoDeleted SvcActionType = "short_video_deleted"
 )
 
 // IntentSurveyRewardStatus is the Status of an intent_survey_rewarded event:
