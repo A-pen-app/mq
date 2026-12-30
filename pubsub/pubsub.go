@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -44,6 +45,7 @@ func Initialize(ctx context.Context, config *Config) {
 
 	newClient, err := pubsub.NewClient(ctx, config.ProjectID)
 	if err != nil {
+		slog.Error("mq: pubsub client could not be created, nothing will be sent or received", "project", config.ProjectID, "error", err)
 		return
 	}
 
@@ -52,6 +54,7 @@ func Initialize(ctx context.Context, config *Config) {
 	}
 	c = config
 	client = newClient
+	receiving, stopReceiving = context.WithCancel(context.Background())
 }
 
 // topicHandle resolves a full projects/<p>/topics/<t> name to that project;
@@ -216,33 +219,27 @@ func (ps *Store) ReceiveWithContext(ctx context.Context, topic string) (<-chan [
 	sub.ReceiveSettings = settings
 
 	byteCh := make(chan []byte)
-	errCh := make(chan error)
-	go func(ctx context.Context, s *pubsub.Subscription, ch chan []byte, errCh chan error) {
-		if err := s.Receive(ctx, func(ctx context.Context, msg *pubsub.Message) {
-			if msg.Attributes != nil {
-				propagator := otel.GetTextMapPropagator()
-				ctx = propagator.Extract(ctx, propagation.MapCarrier(msg.Attributes))
-			}
-
-			options := []trace.SpanStartOption{
-				trace.WithSpanKind(trace.SpanKindConsumer),
-				trace.WithAttributes(
-					semconv.MessagingSystemKey.String("pubsub"),
-					semconv.MessagingDestinationKey.String(tc.SubscriptionID),
-					semconv.MessagingDestinationKindTopic,
-					semconv.MessagingMessageIDKey.String(msg.ID),
-				),
-			}
-			_, span := otel.Tracer("subscriber:"+topic).Start(ctx, "pubsub.receivewithcontext", options...)
-			defer span.End()
-
-			byteCh <- msg.Data
-			msg.Ack()
-
-		}); err != nil {
-			errCh <- err
+	go receiveLoop(ctx, sub, func(ctx context.Context, msg *pubsub.Message) {
+		if msg.Attributes != nil {
+			propagator := otel.GetTextMapPropagator()
+			ctx = propagator.Extract(ctx, propagation.MapCarrier(msg.Attributes))
 		}
-	}(ctx, sub, byteCh, errCh)
+
+		options := []trace.SpanStartOption{
+			trace.WithSpanKind(trace.SpanKindConsumer),
+			trace.WithAttributes(
+				semconv.MessagingSystemKey.String("pubsub"),
+				semconv.MessagingDestinationKey.String(tc.SubscriptionID),
+				semconv.MessagingDestinationKindTopic,
+				semconv.MessagingMessageIDKey.String(msg.ID),
+			),
+		}
+		_, span := otel.Tracer("subscriber:"+topic).Start(ctx, "pubsub.receivewithcontext", options...)
+		defer span.End()
+
+		byteCh <- msg.Data
+		msg.Ack()
+	})
 
 	return byteCh, nil
 }
@@ -338,28 +335,17 @@ func (ps *Store) Receive(topic string) (<-chan []byte, error) {
 	sub.ReceiveSettings = settings
 
 	byteCh := make(chan []byte)
-	errCh := make(chan error)
-	go func(ctx context.Context, s *pubsub.Subscription, ch chan []byte, errCh chan error) {
-		for {
-			ctx, cancel := context.WithTimeout(ctx, receiveTimeout)
-
-			// Receive blocks until the context is cancelled or an error occurs.
-			if err := s.Receive(ctx, func(ctx context.Context, msg *pubsub.Message) {
-				byteCh <- msg.Data
-				msg.Ack()
-			}); err != nil {
-				errCh <- err
-			}
-
-			cancel()
-		}
-	}(ctx, sub, byteCh, errCh)
+	go receiveLoop(ctx, sub, func(_ context.Context, msg *pubsub.Message) {
+		byteCh <- msg.Data
+		msg.Ack()
+	})
 
 	return byteCh, nil
 }
 
 // Finalize ...
 func Finalize() {
+	stopReceiving()
 	// Ensure the publisher will be shut down.
 	for _, v := range publisher {
 		v.Stop()
