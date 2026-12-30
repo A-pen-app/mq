@@ -20,8 +20,8 @@ var (
 	// may not consume is retried tens of thousands of times a second.
 	receiveRetryMin = 2 * time.Second
 	receiveRetryMax = time.Minute
-	// receiveSettled is how long a receive has to run before it counts as
-	// working when no message comes in. A refused one ends well before this.
+	// receiveSettled is how long a receive has to run without a message before
+	// earlier failures are forgotten. A refused one ends well before this.
 	receiveSettled = 30 * time.Second
 )
 
@@ -45,14 +45,25 @@ func (r *receiverState) failed(err error) (failures int, since time.Time) {
 	return r.failures, r.failingSince
 }
 
-// working clears the failures and logs the recovery, once per outage.
-func (r *receiverState) working() {
+// received clears the failures because a message came in.
+func (r *receiverState) received() { r.clear("mq: pubsub receive recovered") }
+
+// settled clears the failures because Receive has not failed again. That is as
+// far as an idle subscription can be told apart from a refused one, but it is
+// no proof of recovery: the client retries an unreachable Pub/Sub inside
+// Receive without returning.
+func (r *receiverState) settled() {
+	r.clear("mq: pubsub receive no longer refused, no message received yet")
+}
+
+// clear forgets the failures and logs msg, once per outage.
+func (r *receiverState) clear(msg string) {
 	r.mu.Lock()
 	failures, since := r.failures, r.failingSince
 	r.failures, r.failingSince, r.lastErr = 0, time.Time{}, nil
 	r.mu.Unlock()
 	if failures > 0 {
-		slog.Info("mq: pubsub receive recovered", "subscription", r.subscription, "pod", podName(),
+		slog.Info(msg, "subscription", r.subscription, "pod", podName(),
 			"failures", failures, "failing_for", time.Since(since).Round(time.Second).String())
 	}
 }
@@ -69,7 +80,12 @@ var (
 // ReceiveError reports the subscriptions of this process whose receive has kept
 // failing for at least grace, or nil. Receive and ReceiveWithContext retry on
 // their own, so a service that does not check this still recovers; it is for a
-// readiness check or an alert to see a pod that is up and consumes nothing.
+// readiness check or an alert to see a pod that Pub/Sub refuses.
+//
+// It only knows the errors Receive returns, such as PermissionDenied. The client
+// retries Unavailable, Internal, DeadlineExceeded and Aborted by itself, so nil
+// does not mean messages arrive. To alert on a subscription nobody consumes,
+// whatever the reason, use its oldest_unacked_message_age metric.
 func ReceiveError(grace time.Duration) error {
 	receiversMu.Lock()
 	states := make([]*receiverState, 0, len(receivers))
@@ -134,12 +150,12 @@ func receiveOnce(ctx context.Context, sub *pubsub.Subscription, state *receiverS
 	ctx, cancel := context.WithTimeout(ctx, receiveTimeout)
 	defer cancel()
 
-	settled := time.AfterFunc(receiveSettled, state.working)
+	settled := time.AfterFunc(receiveSettled, state.settled)
 	defer settled.Stop()
 
 	var first sync.Once
 	return sub.Receive(ctx, func(ctx context.Context, msg *pubsub.Message) {
-		first.Do(state.working)
+		first.Do(state.received)
 		handle(ctx, msg)
 	})
 }

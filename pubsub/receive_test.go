@@ -27,6 +27,7 @@ import (
 type fakeSubscription struct {
 	topic  *pubsub.Topic
 	denied atomic.Bool
+	down   atomic.Bool  // Pub/Sub cannot be reached; the client retries this itself
 	pulls  atomic.Int64 // streams the client tried to open
 }
 
@@ -63,6 +64,9 @@ func newFakeSubscription(t *testing.T) *fakeSubscription {
 			f.pulls.Add(1)
 			if f.denied.Load() {
 				return nil, errDenied
+			}
+			if f.down.Load() {
+				return nil, status.Error(codes.Unavailable, "no connection")
 			}
 			cs, err := streamer(ctx, desc, cc, method, opts...)
 			if err != nil {
@@ -233,7 +237,7 @@ func TestReceiveErrorNamesTheFailingSubscription(t *testing.T) {
 	}
 }
 
-// A quiet subscription has to count as working again without a message.
+// A quiet subscription must stop being reported without a message.
 func TestReceiveErrorClearsOnAnIdleSubscription(t *testing.T) {
 	setRetry(t, 10*time.Millisecond, 20*time.Millisecond)
 	set(t, &receiveSettled, 50*time.Millisecond)
@@ -247,6 +251,33 @@ func TestReceiveErrorClearsOnAnIdleSubscription(t *testing.T) {
 	eventually(t, "a failure", func() bool { return ReceiveError(0) != nil })
 	f.denied.Store(false)
 	eventually(t, "no error without a message", func() bool { return ReceiveError(0) == nil })
+}
+
+// The client retries an unreachable Pub/Sub inside Receive and returns nothing,
+// so a receive that has not failed for a while is no proof that it works.
+func TestUnreachablePubSubIsNotLoggedAsRecovered(t *testing.T) {
+	setRetry(t, time.Millisecond, 5*time.Millisecond)
+	set(t, &receiveSettled, 50*time.Millisecond)
+	logs := captureLogs(t)
+	f := newFakeSubscription(t)
+	f.denied.Store(true)
+	ch, err := (&Store{}).Receive("svc-action")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the refused receive to be reported", func() bool { return ReceiveError(0) != nil })
+
+	f.down.Store(true)
+	f.denied.Store(false)
+	eventually(t, "the failures to be cleared", func() bool { return ReceiveError(0) == nil })
+	eventually(t, "the log line", func() bool { return strings.Contains(logs.String(), "no longer refused") })
+	if strings.Contains(logs.String(), "recovered") {
+		t.Errorf("logged a recovery while nothing can be received:\n%s", logs.String())
+	}
+
+	f.down.Store(false)
+	f.publish(t, "after the outage")
+	wantMessage(t, ch, "after the outage")
 }
 
 func TestReceiveTimeoutIsNotAFailure(t *testing.T) {
